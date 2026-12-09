@@ -60,18 +60,27 @@ roll over independently. Outdoor advances only when East, West, and National
 have a complete matching season. Older targets never replace newer ones, and
 years beyond the next calendar year are ignored.
 
+An unavailable or unrecognized navigation source is logged and discovery tries
+the remaining sources. Successful sources must together cover all four NCAA DI
+list scopes. Incomplete discovery or ambiguous IDs fail the run before any
+configuration or data is saved, even when all configured seasons have finished.
+A successful check that finds no newer season can still finish without changes.
+
 All selected pages must match the actual season, division, region, list ID,
-and requested gender and contain valid rankings for both genders. Ambiguous
-IDs, unavailable navigation, or new lists with no results retain the last
-verified configuration and log the reason. The normal scrape still validates
-every existing target and fails if it cannot collect it. Configuration and data
+and requested gender and contain valid rankings for both genders. New lists
+with no results retain the last verified configuration and log the reason.
+Network failures fetching a selected list fail the run rather than treating
+the list as not ready.
+The normal scrape still validates every unfinished existing target and fails
+if it cannot collect it. Configuration and data
 are staged together and rolled back together if saving fails. Replaced active
 seasons remain in `historical`, without inventing earlier daily snapshots.
 
 Set `discovery.enabled` to `false` to pin the configured seasons. Manual list
 edits still work but must pass the same page identity checks. If TFRRS changes
 its navigation or title formats, update discovery and its tests; fallback
-messages appear in the Actions log.
+messages appear in the Actions log. A failed discovery check appears as a failed
+Action and does not trigger the portfolio deployment workflow.
 
 ## Qualification interpretation
 

@@ -674,13 +674,14 @@ def run_scrape(mode="active", data_dir=DATA_DIR, config=None, session=None,
 
     try:
         if discover and mode == "active" and config.get("discovery", {}).get("enabled"):
-            try:
-                proposed = validate_config(discover_config(config, session, sleeper))
-            except (requests.RequestException, ValueError) as error:
-                print(f"Season discovery unavailable; keeping verified configuration: {error}", flush=True)
+            # An unsuccessful discovery check must fail the run, including when
+            # every configured season has finished and collection would be empty.
+            # Leave configuration and data untouched so Actions cannot publish a
+            # successful no-op without having checked for the next season.
+            proposed = validate_config(discover_config(config, session, sleeper))
         try:
             collected = collect(wanted(proposed), session=session, sleeper=sleeper)
-        except (requests.RequestException, ValueError) as error:
+        except ValueError as error:
             if proposed == config:
                 raise
             print(f"New lists are not ready; keeping verified configuration: {error}", flush=True)

@@ -180,8 +180,10 @@ class DiscoveryTests(unittest.TestCase):
         conflict = copy.deepcopy(self.new)
         conflict['active'][0]['list_id'] = '99999'
         session = self.session(navigation(self.new) + navigation(conflict))
-        self.run_scrape(session)
-        self.assertEqual(load_config(self.path), self.config)
+        before = files_in(Path(self.tmp.name))
+        with self.assertRaisesRegex(ValueError, 'Ambiguous TFRRS list IDs'):
+            self.run_scrape(session)
+        self.assertEqual(before, files_in(Path(self.tmp.name)))
 
     def test_validated_rollover_saves_config_and_data_together(self):
         records = self.run_scrape(self.session())
@@ -244,7 +246,7 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(load_config(self.path), self.config)
             self.assertNotIn('2027', {r['year'] for r in load_records(self.data)})
 
-    def test_discovery_http_failure_retries_then_uses_existing_lists(self):
+    def test_discovery_http_failure_retries_then_fails_without_writing(self):
         session = self.session()
         get = session.get.side_effect
 
@@ -254,9 +256,11 @@ class DiscoveryTests(unittest.TestCase):
             return get(url, **kwargs)
 
         session.get.side_effect = fail_discovery
-        self.run_scrape(session)
-        self.assertEqual(session.get.call_count, 11)
-        self.assertEqual(load_config(self.path), self.config)
+        before = files_in(Path(self.tmp.name))
+        with self.assertRaisesRegex(ValueError, 'Season discovery incomplete'):
+            self.run_scrape(session)
+        self.assertEqual(session.get.call_count, 3)
+        self.assertEqual(before, files_in(Path(self.tmp.name)))
 
     def test_last_new_gender_page_must_validate_before_rollover(self):
         session = self.session()
@@ -272,9 +276,99 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(load_config(self.path), self.config)
         self.assertEqual(session.get.call_count, 17)  # navigation, eight new, eight fallback
 
-    def test_malformed_navigation_retains_configuration(self):
-        self.run_scrape(self.session('<html>Navigation changed</html>'))
-        self.assertEqual(load_config(self.path), self.config)
+    def test_malformed_navigation_fails_without_writing(self):
+        before = files_in(Path(self.tmp.name))
+        with self.assertRaisesRegex(ValueError, 'Season discovery incomplete'):
+            self.run_scrape(self.session('<html>Navigation changed</html>'))
+        self.assertEqual(before, files_in(Path(self.tmp.name)))
+
+    def test_unavailable_homepage_uses_selectors_and_collects_new_season(self):
+        homepage = self.config['discovery']['sources'][0]
+        selectors = ['https://www.tfrrs.org/ncaad1/indoortrack/men',
+                     'https://www.tfrrs.org/ncaad1/outdoortrack/men']
+        self.config['discovery']['sources'] += selectors
+        self.path.write_text(json.dumps(self.config))
+        for failure in ('blocked', 'timeout', 'malformed'):
+            with self.subTest(failure=failure):
+                self.path.write_text(json.dumps(self.config))
+                session = self.session()
+                get = session.get.side_effect
+
+                def navigation_get(url, **kwargs):
+                    if url == homepage:
+                        if failure == 'timeout':
+                            raise requests.Timeout('homepage unavailable')
+                        return response('Access denied', status=403 if failure == 'blocked' else 200)
+                    if url in selectors:
+                        season = 'indoor' if url == selectors[0] else 'outdoor'
+                        cfg = dict(active=[c for c in self.new['active'] if c['season'] == season])
+                        return response(navigation(cfg))
+                    return get(url, **kwargs)
+
+                session.get.side_effect = navigation_get
+                self.run_scrape(session)
+                self.assertEqual({c['year'] for c in load_config(self.path)['active']},
+                                 {'2026-2027', '2027'})
+                urls = [call.args[0] for call in session.get.call_args_list]
+                self.assertTrue(all(url in urls for url in selectors))
+                self.assertIn('2026-2027 (2026-10-18)',
+                              {r['year'] for r in load_records(self.data)})
+
+    def test_failed_discovery_after_finished_seasons_is_an_error(self):
+        before = files_in(Path(self.tmp.name))
+        session = self.session('Access denied')
+        session.get.side_effect = None
+        session.get.return_value = response('Access denied', status=403)
+        with self.assertRaisesRegex(ValueError, 'Season discovery incomplete'):
+            run_scrape(data_dir=self.data, config_path=self.path, session=session, discover=True,
+                       today='2026-12-09', sleeper=lambda _: None,
+                       championships=load_championships())
+        self.assertEqual(session.get.call_count, 3)
+        self.assertEqual(before, files_in(Path(self.tmp.name)))
+
+    def test_blocked_new_list_fails_instead_of_reporting_finished_old_seasons(self):
+        session = self.session()
+        get = session.get.side_effect
+        session.get.side_effect = lambda url, **kw: response('Access denied', status=403) if '/lists/6622/' in url else get(url, **kw)
+        before = files_in(Path(self.tmp.name))
+        with self.assertRaisesRegex(requests.RequestException, 'TFRRS returned 403'):
+            run_scrape(data_dir=self.data, config_path=self.path, session=session, discover=True,
+                       today='2026-12-09', sleeper=lambda _: None,
+                       championships=load_championships())
+        self.assertEqual(session.get.call_count, 4)  # navigation, then three list attempts
+        self.assertEqual(before, files_in(Path(self.tmp.name)))
+
+    def test_available_sources_must_cover_all_scopes(self):
+        partial = dict(active=[c for c in self.new['active'] if c['season'] == 'indoor'])
+        before = files_in(Path(self.tmp.name))
+        with self.assertRaisesRegex(ValueError, 'missing outdoor East, outdoor National, outdoor West'):
+            self.run_scrape(self.session(navigation(partial)))
+        self.assertEqual(before, files_in(Path(self.tmp.name)))
+
+    def test_unavailable_later_source_does_not_discard_complete_discovery(self):
+        other = 'https://www.tfrrs.org/ncaad1/indoortrack/men'
+        self.config['discovery']['sources'].append(other)
+        self.path.write_text(json.dumps(self.config))
+        session = self.session()
+        get = session.get.side_effect
+        session.get.side_effect = lambda url, **kw: response('Navigation changed') if url == other else get(url, **kw)
+        self.run_scrape(session)
+        self.assertEqual({c['year'] for c in load_config(self.path)['active']},
+                         {'2026-2027', '2027'})
+
+    def test_conflicting_ids_across_available_sources_still_fail(self):
+        other = 'https://www.tfrrs.org/ncaad1/indoortrack/men'
+        self.config['discovery']['sources'].append(other)
+        self.path.write_text(json.dumps(self.config))
+        conflict = copy.deepcopy(self.new)
+        conflict['active'][-1]['list_id'] = '99999'
+        session = self.session()
+        get = session.get.side_effect
+        session.get.side_effect = lambda url, **kw: response(navigation(conflict)) if url == other else get(url, **kw)
+        before = files_in(Path(self.tmp.name))
+        with self.assertRaisesRegex(ValueError, 'Ambiguous TFRRS list IDs'):
+            self.run_scrape(session)
+        self.assertEqual(before, files_in(Path(self.tmp.name)))
 
     def test_failures_in_both_new_and_existing_lists_preserve_all_files(self):
         before = files_in(Path(self.tmp.name))

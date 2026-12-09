@@ -164,8 +164,17 @@ def discover_config(config, session, sleeper=time.sleep, current_year=None):
         return deepcopy(config)
     current_year = current_year or datetime.now(timezone.utc).year
     candidates = {}
+    unavailable = []
     for url in settings["sources"]:
-        for candidate in candidates_from_page(fetch_page(session, url, sleeper), url):
+        try:
+            found = candidates_from_page(fetch_page(session, url, sleeper), url)
+        except (requests.RequestException, ValueError) as error:
+            unavailable.append(f"{url}: {error}")
+            print(f"Season discovery source unavailable; trying remaining sources: {url}: {error}",
+                  flush=True)
+            sleeper(PAUSE)
+            continue
+        for candidate in found:
             if int(candidate["year"].split("-")[-1]) > current_year + 1:
                 continue
             key = (candidate["year"], candidate["season"], candidate["region"])
@@ -182,7 +191,10 @@ def discover_config(config, session, sleeper=time.sleep, current_year=None):
     if set(active) != SCOPES:
         raise ValueError("Automatic discovery requires one indoor and three outdoor scopes")
     if not SCOPES.issubset(by_scope):
-        raise ValueError("Discovery did not find all four NCAA DI list scopes")
+        missing = ", ".join(f"{season} {region}" for season, region in sorted(SCOPES - by_scope.keys()))
+        details = "; ".join(unavailable)
+        raise ValueError(f"Season discovery incomplete; missing {missing}"
+                         + (f". Unavailable sources: {details}" if details else ""))
     proposed = deepcopy(config)
     replaced = dict(active)
     indoor = by_scope[("indoor", "National")]

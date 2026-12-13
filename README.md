@@ -231,7 +231,8 @@ npm run test:data
 npm run test:ui
 ```
 
-The daily action is scheduled at 06:00 UTC and can be run manually. Automated
+The daily schedule (06:00 UTC) is paused because TFRRS refuses the scraper;
+the action can still be run manually. Automated
 and manual runs share one concurrency group. Tests and a subpath website build
 must pass first; only scheduled or manual runs on `main` scrape and commit data
 and any validated season configuration changes in the same commit.

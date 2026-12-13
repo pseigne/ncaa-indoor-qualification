@@ -30,7 +30,6 @@ def allowed(expression, event, ref='refs/heads/main', branch='main',
 class WorkflowTests(unittest.TestCase):
     def test_only_main_scheduled_or_manual_runs_scrape(self):
         action = workflow('daily_scrape.yml')
-        self.assertEqual(action['on']['schedule'][0]['cron'], '0 6 * * *')
         job = action['jobs']['scrape-and-update']
         self.assertEqual(job['needs'], 'test')
         self.assertEqual(job['concurrency']['cancel-in-progress'], 'false')

@@ -1,8 +1,9 @@
 name: Daily TFRRS Scraper
 
 on:
-  schedule:
-    - cron: '0 6 * * *'
+  # Paused: TFRRS refuses this scraper. Restore to resume daily runs.
+  # schedule:
+  #   - cron: '0 6 * * *'
   workflow_dispatch:
   pull_request:
   push:
